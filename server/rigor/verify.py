@@ -75,6 +75,70 @@ _OP_TO_RELATION = {
     "==": "eq",
 }
 
+# Mathematical constants that must never be treated as free variables.  z3 has
+# no exact pi/e, so a claim that mentions one has to be decided symbolically.
+_CONSTANT_NAMES = frozenset({
+    "pi", "Pi", "PI", "\u03c0", "e", "E", "exp1",
+    "oo", "inf", "infinity", "\u221e",
+})
+
+
+def _sympy_truth(value: Any) -> bool | None:
+    """Map a sympy BooleanAtom to True/False, an undecided Relational to None."""
+    import sympy as sp
+
+    if value is True or value is sp.true:
+        return True
+    if value is False or value is sp.false:
+        return False
+    return None
+
+
+def decide_ground_claim(lhs: str, relation: str, rhs: str) -> dict[str, Any] | None:
+    """Decide a closed claim that mentions irrational constants such as pi/e.
+
+    Returns ``None`` when the claim has free variables or sympy cannot decide it.
+    The result deliberately records ``method`` so callers can tell an exact
+    symbolic decision from the z3 path.
+    """
+    import sympy as sp
+
+    from .symbolic import to_sympy
+
+    try:
+        left = to_sympy(lhs)
+        right = to_sympy(rhs)
+        diff = sp.simplify(left - right)
+    except Exception:  # noqa: BLE001 - parsing/simplification failure means "not decidable here"
+        return None
+    if left.free_symbols or right.free_symbols:
+        return None
+    kind = _OP_TO_RELATION[relation]
+    try:
+        if kind == "eq":
+            truth = _sympy_truth(sp.simplify(diff) == 0)
+        elif kind == "ne":
+            truth = _sympy_truth(sp.simplify(diff) != 0)
+        elif kind == "lt":
+            truth = _sympy_truth(diff < 0)
+        elif kind == "le":
+            truth = _sympy_truth(diff <= 0)
+        elif kind == "gt":
+            truth = _sympy_truth(diff > 0)
+        else:
+            truth = _sympy_truth(diff >= 0)
+    except (TypeError, ValueError):
+        return None
+    if truth is None:
+        return None
+    return {
+        "status": "proven" if truth else "refuted",
+        "verdict": "proven" if truth else "refuted",
+        "method": "sympy decision over exact irrational constants (pi/e kept symbolic)",
+        "difference": sp.sstr(diff),
+        "elapsed_ms": 0,
+    }
+
 
 # --------------------------------------------------------------------------- #
 # Numeric evaluation of an AST at a concrete assignment
@@ -244,7 +308,7 @@ def sample_counterexample(
     Returns ``(counterexample, tried, note)``.  A returned counterexample is a
     proof of falsity; finding none is only evidence, never a proof.
     """
-    free = sorted(collect_symbols(goal))
+    free = sorted(n for n in collect_symbols(goal) if n not in _CONSTANT_NAMES)
     if not free:
         return None, 0, "the statement has no free variables to sample"
     rng = random.Random(seed)
@@ -411,14 +475,39 @@ def verify_inequality(
         try:
             for side in (lhs, rhs):
                 for name in sorted(collect_symbols(parse(side, functions))):
+                    if name in _CONSTANT_NAMES:
+                        continue
                     if name not in declared:
                         declared[name] = SORT_REAL
                         inferred.append(name)
         except Exception:  # noqa: BLE001 - parsing errors surface in verify_forall
             declared = {"x": SORT_REAL}
+    body = f"{lhs} {op} {rhs}"
+    if not declared:
+        decision = decide_ground_claim(lhs, op, rhs)
+        if decision is not None:
+            decision["claim"] = body
+            decision["domains"] = {}
+            decision["constraints"] = list(constraints)
+            decision["notes"] = [
+                "no free variables remain: pi/e stay exact constants and the claim "
+                "is decided symbolically by sympy"
+            ]
+            return decision
+        return {
+            "status": "inconclusive",
+            "verdict": "inconclusive",
+            "method": "closed claim could not be decided symbolically",
+            "claim": body,
+            "domains": {},
+            "constraints": list(constraints),
+            "notes": [
+                "the claim is closed but contains constants sympy could not decide; "
+                "nothing was approximated and no free variable was invented"
+            ],
+        }
     variable_text = _format_variables(declared)
     constraint_text = " & ".join(f"({c})" for c in constraints)
-    body = f"{lhs} {op} {rhs}"
     statement = f"forall {variable_text}: ({constraint_text}) -> ({body})" if constraint_text \
         else f"forall {variable_text}: {body}"
     result = verify_forall(statement, variables=declared, functions=functions,
