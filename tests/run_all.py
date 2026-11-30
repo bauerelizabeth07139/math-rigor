@@ -9,6 +9,7 @@ PY = sys.executable
 
 MODULES = [
     "test_parse.py",
+    "test_sort_aliases.py",
     "test_translate.py",
     "test_smt.py",
     "test_logic.py",
