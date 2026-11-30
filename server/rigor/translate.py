@@ -63,6 +63,27 @@ SORT_UNINTERP = "uninterpreted"
 _INT_SORTS = {SORT_INT, SORT_NAT}
 _NUMERIC_SORTS = {SORT_INT, SORT_REAL, SORT_NAT, SORT_RAT}
 
+# User-facing sort spellings. The MCP tools accept `variables={"n": "Int"}` and
+# the parser already canonicalizes `Z`/`R`/..., but a caller-supplied name used
+# to be taken verbatim: `"Int"` missed `SORT_INT`, the z3 constant fell back to
+# an uninterpreted sort, and arithmetic on it raised
+# `TypeError: unsupported operand type(s) ... 'ExprRef' and 'int'`.
+_SORT_ALIASES = {
+    "int": SORT_INT, "integer": SORT_INT, "z": SORT_INT, "ℤ": SORT_INT,
+    "nat": SORT_NAT, "natural": SORT_NAT, "n": SORT_NAT, "ℕ": SORT_NAT,
+    "real": SORT_REAL, "r": SORT_REAL, "ℝ": SORT_REAL,
+    "rat": SORT_RAT, "rational": SORT_RAT, "q": SORT_RAT, "ℚ": SORT_RAT,
+    "bool": SORT_BOOL, "boolean": SORT_BOOL, "b": SORT_BOOL,
+    "uninterpreted": SORT_UNINTERP, "u": SORT_UNINTERP,
+}
+
+
+def normalize_sort(value: str) -> str:
+    """Canonicalize a caller-supplied sort name (``Int`` / ``Z`` / ``ℤ`` ...)."""
+    text = str(value).strip()
+    key = text.lower().replace(" ", "")
+    return _SORT_ALIASES.get(key, text)
+
 
 def uses_float_literal(node: Node) -> bool:
     return any(isinstance(n, Num) and not re.fullmatch(r"[+-]?\d+", n.value)
@@ -88,7 +109,8 @@ class SortTable:
         # A statement that mentions an integer at all is almost always a
         # statement about integers throughout: `forall n in Z: n**3 - n = 6*k`
         # means k is an integer too, not a real that may be -1/6.
-        explicit = {**collect_sorts(self.node), **dict(self.declared)}
+        self.declared = {k: normalize_sort(v) for k, v in dict(self.declared).items()}
+        explicit = {**collect_sorts(self.node), **self.declared}
         if any(s in _INT_SORTS for s in explicit.values()):
             self.default = SORT_INT
         else:
